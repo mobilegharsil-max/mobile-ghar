@@ -772,3 +772,33 @@ export const tallyJournals = pgTable("tally_journals", {
   index("tally_journal_ledgers_idx").using("gin", t.ledgers),
   index("tally_journal_status_idx").on(t.sourceId, t.status),
 ]);
+
+/** One stock item as Tally's Stock Summary shows it on the snapshot's day. Value is the closing value in paise. */
+export type StockItem = {
+  name: string;
+  group: string;
+  parentGroup: string;
+  category: string;
+  unit: string;
+  quantity: number;
+  valuePaise: number | null;
+};
+
+/**
+ * Closing stock read from Tally (docs/decisions.md, 2026-12-30). The connector sends one snapshot in
+ * parts; it is shown once every part has arrived, and replaces the company's earlier snapshot.
+ */
+export const tallyStockSnapshots = pgTable("tally_stock_snapshots", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  sourceId: integer("source_id").notNull().references(() => tallySources.id),
+  snapshot: text("snapshot").notNull(),
+  asOf: plainDate("as_of").notNull(),
+  parts: smallint("parts").notNull(),
+  received: smallint("received").array().notNull(),
+  items: jsonb("items").$type<StockItem[]>().notNull(),
+  completedAt: tstz("completed_at"),
+  ...timestamps,
+}, (t) => [
+  uniqueIndex("tally_stock_snapshot_unique").on(t.sourceId, t.snapshot),
+  index("tally_stock_snapshot_completed_idx").on(t.sourceId, t.completedAt),
+]);

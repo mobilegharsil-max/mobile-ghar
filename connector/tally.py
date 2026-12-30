@@ -2,6 +2,8 @@
 import http.client
 import json
 import re
+import secrets
+import time
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from xml.sax.saxutils import escape
@@ -10,6 +12,8 @@ HOST = "mobileghar.aestheria.xyz"
 PATH = "/api/tally/sync"
 DAY = timedelta(days=1)
 MAX_JOURNAL_LINES = 100
+STOCK_EVERY = 30 * 60  # seconds between stock reads; a full Stock Summary is heavier than a day's vouchers
+STOCK_BATCH = 400
 
 
 class Problem(Exception):
@@ -86,6 +90,19 @@ def export_xml(company=None, first=None, last=None, kind="sales"):
 {formula}</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>""".encode()
 
 
+def stock_xml(company, as_of):
+    """Closing stock of every item on one day, as Stock Summary shows it. Read only."""
+    return f"""<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>
+<TYPE>Collection</TYPE><ID>MGStock</ID></HEADER><BODY><DESC><STATICVARIABLES>
+<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVCURRENTCOMPANY>{escape(company)}</SVCURRENTCOMPANY>
+<SVFROMDATE TYPE="Date">{as_of:%Y%m%d}</SVFROMDATE><SVTODATE TYPE="Date">{as_of:%Y%m%d}</SVTODATE></STATICVARIABLES>
+<TDL><TDLMESSAGE><COLLECTION NAME="MGStock" ISMODIFY="No"><TYPE>StockItem</TYPE>
+<NATIVEMETHOD>Name, Parent, Category, BaseUnits, ClosingBalance, ClosingValue</NATIVEMETHOD>
+<COMPUTE>MGCompany : ##SVCurrentCompany</COMPUTE>
+<COMPUTE>MGGroupParent : $Parent:StockGroup:$Parent</COMPUTE>
+</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>""".encode()
+
+
 def collection(data):
     try:
         encoding = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-16-le" if data.startswith(b"<\0") else "utf-8-sig"
@@ -105,9 +122,9 @@ def collection(data):
     return result
 
 
-def query(*args):
+def query(*args, body=None):
     return collection(request(http.client.HTTPConnection("127.0.0.1", 9000, timeout=60),
-                              "POST", "/", export_xml(*args), {"Content-Type": "text/xml; charset=utf-8"}, 32 * 1024 * 1024))
+                              "POST", "/", body or export_xml(*args), {"Content-Type": "text/xml; charset=utf-8"}, 32 * 1024 * 1024))
 
 
 def value(node, *names):
@@ -293,6 +310,44 @@ def send_journal_range(key, company, first, last):
     send_vouchers(key, company, "journals", journals, 20)
 
 
+def read_stock(result, company):
+    """Stock items with a closing quantity other than zero. Groups are sent so the dashboard can find the brand."""
+    items = []
+    for node in result:
+        if node.tag != "STOCKITEM":
+            raise Problem("Unexpected data from Tally. Check the stock export.")
+        if value(node, "MGCOMPANY") not in ("", company):
+            raise Problem("Wrong company returned. No data sent.")
+        name = value(node, "NAME") or node.get("NAME", "").strip()
+        quantity = number(value(node, "CLOSINGBALANCE"), True)
+        if not name or not quantity:
+            continue  # nothing in stock, or an unreadable quantity Tally shows as blank
+        closing = number(value(node, "CLOSINGVALUE"))
+        group = value(node, "PARENT")
+        parent = value(node, "MGGROUPPARENT")
+        items.append({
+            "name": name[:400], "group": "" if group.lower() == "primary" else group[:200],
+            "parentGroup": "" if parent.lower() == "primary" else parent[:200],
+            "category": value(node, "CATEGORY")[:200], "unit": value(node, "BASEUNITS")[:40],
+            "quantity": quantity, "value": closing,
+        })
+    return items
+
+
+def send_stock(key, company, as_of):
+    items = read_stock(query(body=stock_xml(company, as_of)), company)
+    # One snapshot in parts. The dashboard shows it only once every part has arrived.
+    snapshot = secrets.token_hex(16)
+    parts = max(1, -(-len(items) // STOCK_BATCH))
+    for part in range(parts):
+        rows = items[part * STOCK_BATCH:(part + 1) * STOCK_BATCH]
+        result = dashboard(key, {"company": company, "stock": {
+            "snapshot": snapshot, "asOf": as_of.isoformat(), "part": part + 1, "parts": parts, "items": rows}})
+        # A repeated part is counted as unchanged.
+        if len(rows) not in (result.get("saved"), result.get("unchanged")):
+            raise Problem("Incomplete acknowledgement. Will retry.")
+
+
 def sync_dates(key, company, start, today, progress, checkpoint, send):
     # Current business first. Re-read yesterday too, then catch up after outages.
     recent = max(start, today - DAY)
@@ -316,7 +371,7 @@ def sync_dates(key, company, start, today, progress, checkpoint, send):
     return cursor < recent
 
 
-def sync(key, progress, checkpoint):
+def sync(key, progress, checkpoint, clock=time.time):
     config = dashboard(key)
     company = config["company"]
     check_company(company)
@@ -339,5 +394,15 @@ def sync(key, progress, checkpoint):
         except Problem as exc:
             raise Problem(f"Payment journals: {exc}") from exc
         catching_up = catching_up or journal_pending
+    if config.get("stockSummary") is True:
+        stock_progress = progress.setdefault("stock", {})
+        now = clock()
+        if not 0 <= now - stock_progress.get("at", 0) < STOCK_EVERY:
+            try:
+                send_stock(key, company, today)
+            except Problem as exc:
+                raise Problem(f"Stock: {exc}") from exc
+            stock_progress["at"] = now
+            checkpoint(progress)
     return ("Connected. Catching up on older bills." if catching_up
             else "Connected. See Imports → Tally sync for results.")

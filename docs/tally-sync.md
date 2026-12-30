@@ -29,6 +29,12 @@ The connector checks after its first sync pass and then about once an hour while
 - If a supplier voucher reads differently from Tally without a new Tally revision, the app keeps the latest read, and **Activity** shows what changed. Open **Supplier vouchers to review** and use **Next** to see older entries.
 - If the stock list is empty, the updated Windows connector also looks for inventory allocations under the voucher's ledgers. Leave the company open for older dates to be read again. For **No stock details received**, check whether the original voucher is accounting-only. Never add stock just to clear a review. For an incomplete stock line, check its item name, quantity and value against the invoice in Tally.
 
+## Stock
+
+- The connector from this release also reads each company's **Stock Summary** (closing quantity and value as of today) every 30 minutes and sends it to **Stock**, below Customers. It needs the company open in TallyPrime like the vouchers do, and nothing else on the billing PC.
+- The page lists pieces and models by brand. Select a brand to see its models. The brand is taken from the item name first, then its stock group, parent group or category; items that name no brand in **Settings → Lenders and brands** are listed under their stock group. Add another name to a brand there if its items show under the wrong one.
+- Verify after the first sync: open **Stock Summary** in Tally for today and compare one brand's pieces and closing value with the page. Negative stock shows on the page as a line to check in Tally.
+
 ## Bringing in older sales
 
 1. Open **Imports → Tally sync** and find the company.

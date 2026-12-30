@@ -237,6 +237,7 @@ Both lists can be added to by admin. Each entry can also have **other names** th
   - **A number that may be the shop's own**: once a customer without a name has five bills, further bills on that number wait for review until the name is added.
   - **Bills to review**: a bill the app can't save safely is held with its reason, grouped by reason and month. It clears by itself once it's corrected and read again.
   - **Unreadable vouchers** from before yesterday are passed over with a warning in the server log. One from today or yesterday stops that pass, so the billing PC shows the problem.
+  - **Stock** (below Customers in the menu, all users): the connector also reads each company's closing stock from Tally's Stock Summary every 30 minutes, items with a quantity other than zero. The page shows pieces and models by brand, and each brand's models with their Tally stock group and quantity. The brand is the one named in the item name, then in its stock group, parent group or category; otherwise the item is listed under its stock group, or as Unassigned. Closing value is shown to admins only, because it is purchase cost. Negative stock is listed apart, to be corrected in Tally. The app keeps only the latest complete reading; it never changes stock. (`docs/decisions.md`, 2026-12-30)
 
 ### 3.9 Backups and handover
 
@@ -250,7 +251,7 @@ Both lists can be added to by admin. Each entry can also have **other names** th
 ## 4. Out of scope (quote separately if asked)
 
 - Writing anything to Tally. (Reading from it automatically was out of scope at first; it was added later, see 3.8 and `docs/decisions.md`.)
-- Stock and inventory, supplier payments and due dates, finance settlement reconciliation, profit reports beyond the IMEI-matched purchase cost and profit in Business reports (`docs/decisions.md`, 2026-12-22).
+- Stock management (entering, moving or adjusting stock in the app; the read-only Stock page in 3.8 shows Tally's closing stock), supplier payments and due dates, finance settlement reconciliation, profit reports beyond the IMEI-matched purchase cost and profit in Business reports (`docs/decisions.md`, 2026-12-22).
 - GST billing or invoicing, which stays in TallyPrime.
 - A Hindi, Bengali or Assamese interface (messages can still use those languages).
 - SMS (DLT), RCS, Click-to-WhatsApp ads, and exporting customer groups for Meta ads.

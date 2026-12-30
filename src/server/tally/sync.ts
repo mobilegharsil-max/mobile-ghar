@@ -8,7 +8,7 @@ import { normaliseMobile } from "@/lib/phone";
 import { assertCan, SYSTEM_ACTOR, type Actor } from "../actor";
 import { audit, diff } from "../audit";
 import type { Db, Tx } from "../db";
-import { emiPlans, purchases, tallyJournals, tallyReceipts, tallySources, tallySupplierVouchers, vouchers } from "../db/schema";
+import { emiPlans, purchases, tallyJournals, tallyReceipts, tallySources, tallyStockSnapshots, tallySupplierVouchers, vouchers } from "../db/schema";
 import { friendlyDbError, UserError } from "../errors";
 import { log } from "../log";
 import { autoMap } from "../imports/fields";
@@ -72,10 +72,28 @@ const journal = z.strictObject({
     amount: z.number().nonnegative().max(1e12).nullable(),
   })).max(100),
 });
+// Closing stock: one snapshot of the Stock Summary, sent in parts.
+const stock = z.strictObject({
+  snapshot: z.string().regex(/^[a-f0-9]{32}$/),
+  asOf: z.iso.date(),
+  part: z.int().min(1).max(100),
+  parts: z.int().min(1).max(100),
+  items: z.array(z.strictObject({
+    name: field(400).refine(Boolean),
+    group: field(200),
+    parentGroup: field(200),
+    category: field(200),
+    unit: field(40),
+    // Negative stock is a Tally entry mistake the shop should see, so it is kept.
+    quantity: z.number().min(-1_000_000).max(1_000_000).refine((n) => n !== 0),
+    value: z.number().nonnegative().max(1e10).nullable(),
+  })).max(500),
+}).refine((s) => s.part <= s.parts);
 export const batch = z.union([
   z.strictObject({ company: companyName, sales: z.array(sale).max(25) }),
   z.strictObject({ company: companyName, supplierPurchases: z.array(supplierVoucher).max(25) }),
   z.strictObject({ company: companyName, journals: z.array(journal).max(25) }),
+  z.strictObject({ company: companyName, stock }),
 ]);
 
 const datedRow = z.looseObject({ date: z.iso.date() });
@@ -401,12 +419,53 @@ async function acceptJournal(tx: Tx, sourceId: number, v: z.infer<typeof journal
   return status;
 }
 
+/**
+ * One part of a stock snapshot. The snapshot is shown once all its parts have arrived, and then
+ * replaces the company's earlier snapshot and any that never finished. A repeated part changes nothing.
+ */
+async function acceptStock(tx: Tx, sourceId: number, s: z.infer<typeof stock>) {
+  const counts = { saved: 0, cancelled: 0, review: 0, unchanged: 0 };
+  const [old] = await tx.select().from(tallyStockSnapshots).where(and(
+    eq(tallyStockSnapshots.sourceId, sourceId), eq(tallyStockSnapshots.snapshot, s.snapshot),
+  )).for("update");
+  if (old && (old.parts !== s.parts || old.asOf !== s.asOf)) throw new UserError("Stock snapshot changed while it was sent.");
+  if (old?.received.includes(s.part)) {
+    counts.unchanged = s.items.length;
+    return counts;
+  }
+  const items = s.items.map((i) => ({
+    name: i.name, group: i.group, parentGroup: i.parentGroup, category: i.category, unit: i.unit,
+    quantity: i.quantity, valuePaise: i.value === null ? null : Math.round(i.value * 100),
+  }));
+  const received = [...(old?.received ?? []), s.part];
+  const completedAt = received.length === s.parts ? new Date() : null;
+  const values = { items: [...(old?.items ?? []), ...items], received, completedAt };
+  const [row] = old
+    ? await tx.update(tallyStockSnapshots).set(values).where(eq(tallyStockSnapshots.id, old.id)).returning()
+    : await tx.insert(tallyStockSnapshots).values({ ...values, sourceId, snapshot: s.snapshot, asOf: s.asOf, parts: s.parts }).returning();
+  if (completedAt) {
+    // Only the newest complete snapshot is kept: stock is a reading of Tally, not a record of its own.
+    await tx.delete(tallyStockSnapshots).where(and(eq(tallyStockSnapshots.sourceId, sourceId), ne(tallyStockSnapshots.id, row!.id)));
+    await audit(tx, SYSTEM_ACTOR, { action: "tally.stock.synced", entity: "tally_source", entityId: sourceId,
+      after: { asOf: s.asOf, items: values.items.length } });
+  }
+  counts.saved = s.items.length;
+  return counts;
+}
+
 export async function receive(db: Db, source: Source, payload: z.infer<typeof batch>) {
   return db.transaction(async (tx) => {
     // Serialize replays, corrections and revocation per company.
     const [current] = await tx.select().from(tallySources).where(eq(tallySources.id, source.id)).for("update");
     if (!current?.tokenHash || current.tokenHash !== source.tokenHash) return null;
     const today = todayIST();
+    if ("stock" in payload) {
+      // The connector reads stock as of its own today; allow yesterday for a pass that runs past midnight.
+      if (payload.company !== current.company || payload.stock.asOf > today || payload.stock.asOf < addDays(today, -1)) {
+        throw new UserError("Wrong company or date range.");
+      }
+      return acceptStock(tx, source.id, payload.stock);
+    }
     const vouchers = "sales" in payload ? payload.sales : "journals" in payload ? payload.journals : payload.supplierPurchases;
     const start = "supplierPurchases" in payload ? current.purchaseStartDate : current.startDate;
     if (payload.company !== current.company || vouchers.some((v) => v.date < start || v.date > today)) {

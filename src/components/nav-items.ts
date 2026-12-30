@@ -2,13 +2,14 @@
 export type NavItem = {
   href: string;
   label: string;
-  icon: "LayoutDashboard" | "Users" | "CalendarClock" | "Gift" | "MessageCircle" | "History" | "Upload" | "Settings" | "ChartNoAxesCombined";
+  icon: "LayoutDashboard" | "Users" | "CalendarClock" | "Gift" | "MessageCircle" | "History" | "Upload" | "Settings" | "ChartNoAxesCombined" | "Package";
   adminOnly?: boolean;
 };
 
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Dashboard", icon: "LayoutDashboard" },
   { href: "/customers", label: "Customers", icon: "Users" },
+  { href: "/stock", label: "Stock", icon: "Package" },
   { href: "/emis", label: "EMIs", icon: "CalendarClock" },
   { href: "/rewards", label: "Rewards", icon: "Gift" },
   { href: "/messages", label: "Messages", icon: "MessageCircle" },
