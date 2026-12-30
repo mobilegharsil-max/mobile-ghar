@@ -45,6 +45,7 @@ export const ACTION_LABELS: Record<string, string> = {
   "tally.purchase.saved": "Supplier voucher synced from Tally",
   "tally.purchase.review": "Supplier voucher needs review",
   "tally.purchase.cancelled": "Supplier voucher cancelled in Tally",
+  "tally.stock.synced": "Stock synced from Tally",
   "import.uploaded": "Import file uploaded",
   "import.sheet_chosen": "Import sheet chosen",
   "import.started": "Import started",

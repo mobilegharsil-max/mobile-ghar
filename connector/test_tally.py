@@ -29,6 +29,16 @@ JOURNAL = """<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTIO
 <ALLLEDGERENTRIES.LIST><LEDGERNAME>Test Customer</LEDGERNAME><ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE><AMOUNT>31000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
 </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>"""
 
+STOCK = """<ENVELOPE><HEADER><STATUS>1</STATUS></HEADER><BODY><DATA><COLLECTION>
+<STOCKITEM NAME="SM-A176B (A17 5G 6/128GB)"><PARENT>SAMSUNG</PARENT><MGGROUPPARENT>MOBILE</MGGROUPPARENT>
+<CATEGORY>&#4; Primary</CATEGORY><BASEUNITS>Nos</BASEUNITS><CLOSINGBALANCE> 4 Nos</CLOSINGBALANCE>
+<CLOSINGVALUE>-71200.00</CLOSINGVALUE></STOCKITEM>
+<STOCKITEM NAME="Charger 25W"><PARENT>Primary</PARENT><MGGROUPPARENT></MGGROUPPARENT>
+<BASEUNITS>Pcs</BASEUNITS><CLOSINGBALANCE>-2 Pcs</CLOSINGBALANCE><CLOSINGVALUE></CLOSINGVALUE></STOCKITEM>
+<STOCKITEM NAME="Vivo Y19 (4/64GB)"><PARENT>VIVO</PARENT><CLOSINGBALANCE></CLOSINGBALANCE></STOCKITEM>
+<STOCKITEM NAME="Oppo A3x"><PARENT>OPPO</PARENT><CLOSINGBALANCE> 0 Nos</CLOSINGBALANCE></STOCKITEM>
+</COLLECTION></DATA></BODY></ENVELOPE>"""
+
 
 class ConnectorTests(unittest.TestCase):
     def test_sale(self):
@@ -216,6 +226,56 @@ class ConnectorTests(unittest.TestCase):
             tally.sync("test", progress, lambda _: None)
         read = {call.args[2] for call in purchases.call_args_list}
         self.assertEqual({first + tally.DAY * n for n in range((recent - first).days + 1)} - read, set())
+
+    def test_stock_export_is_read_only_and_dated(self):
+        request = ET.fromstring(tally.stock_xml("A & B <shop>", DAY))
+        self.assertEqual(request.findtext(".//TALLYREQUEST"), "Export")
+        self.assertEqual(request.findtext(".//SVCURRENTCOMPANY"), "A & B <shop>")
+        self.assertEqual(request.findtext(".//SVTODATE"), "20261106")
+        self.assertEqual(request.findtext(".//COLLECTION/TYPE"), "StockItem")
+        self.assertIn("ClosingBalance", request.findtext(".//COLLECTION/NATIVEMETHOD"))
+
+    def test_stock_items_in_hand(self):
+        items = tally.read_stock(tally.collection(STOCK.encode()), "Demo")
+        self.assertEqual([i["name"] for i in items], ["SM-A176B (A17 5G 6/128GB)", "Charger 25W"])
+        self.assertEqual(items[0], {"name": "SM-A176B (A17 5G 6/128GB)", "group": "SAMSUNG", "parentGroup": "MOBILE",
+                                    "category": "Primary", "unit": "Nos", "quantity": 4, "value": 71200})
+        # Negative stock is sent as it is, so the shop sees it; Primary is Tally's top level, not a group.
+        self.assertEqual((items[1]["group"], items[1]["quantity"], items[1]["value"]), ("", -2, None))
+        with self.assertRaises(tally.Problem):
+            tally.read_stock(tally.collection(STOCK.replace("<PARENT>SAMSUNG", "<MGCOMPANY>Other</MGCOMPANY><PARENT>SAMSUNG").encode()), "Demo")
+
+    @patch("tally.query")
+    @patch("tally.dashboard")
+    def test_stock_is_sent_in_parts_of_one_snapshot(self, dashboard, query):
+        query.return_value = tally.collection(STOCK.encode())
+        dashboard.side_effect = lambda key, payload: {"saved": len(payload["stock"]["items"])}
+        with patch("tally.STOCK_BATCH", 1):
+            tally.send_stock("test", "Demo", DAY)
+        sent = [call.args[1]["stock"] for call in dashboard.call_args_list]
+        self.assertEqual([(s["part"], s["parts"]) for s in sent], [(1, 2), (2, 2)])
+        self.assertEqual(len({s["snapshot"] for s in sent}), 1)
+        self.assertEqual(sent[0]["asOf"], "2026-11-06")
+        dashboard.side_effect = lambda key, payload: {"saved": 0}
+        with self.assertRaises(tally.Problem):
+            tally.send_stock("test", "Demo", DAY)
+
+    @patch("tally.dashboard", return_value={"company": "Demo", "startDate": "2026-11-06", "today": "2026-11-06", "stockSummary": True})
+    @patch("tally.check_company")
+    @patch("tally.send_range")
+    @patch("tally.send_stock")
+    def test_stock_is_read_every_half_hour(self, stock, sales, check, config):
+        progress = {}
+        tally.sync("test", progress, lambda _: None, clock=lambda: 10_000)
+        tally.sync("test", progress, lambda _: None, clock=lambda: 10_000 + 60)
+        self.assertEqual(stock.call_count, 1)
+        stock.assert_called_with("test", "Demo", DAY)
+        tally.sync("test", progress, lambda _: None, clock=lambda: 10_000 + tally.STOCK_EVERY)
+        self.assertEqual(stock.call_count, 2)
+        stock.side_effect = tally.Problem("Tally rejected export.")
+        with self.assertRaisesRegex(tally.Problem, "^Stock: "):
+            tally.sync("test", progress, lambda _: None, clock=lambda: 10_000 + 3 * tally.STOCK_EVERY)
+        self.assertEqual(progress["stock"]["at"], 10_000 + tally.STOCK_EVERY)
 
     def test_fail_closed(self):
         for data in (b"<ENVELOPE/>", b"<!DOCTYPE foo><ENVELOPE/>", b"<ENVELOPE><LINEERROR>oops</LINEERROR><COLLECTION/></ENVELOPE>"):

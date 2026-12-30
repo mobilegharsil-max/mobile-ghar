@@ -27,7 +27,7 @@ export async function GET(request: Request) {
     }
   }
   // The connector reads everything from one date; sales and journals before the sales date are dropped on arrival.
-  return reply({ company: source.company, startDate: source.purchaseStartDate, today: todayIST(), purchaseVouchers: true, journalVouchers: true });
+  return reply({ company: source.company, startDate: source.purchaseStartDate, today: todayIST(), purchaseVouchers: true, journalVouchers: true, stockSummary: true });
 }
 
 export async function POST(request: Request) {
